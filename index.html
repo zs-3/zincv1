@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Zinc V1 Web Compiler</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0e0e12;
+      --panel: #15151b;
+      --panel-2: #1c1c25;
+      --text: #e6e6eb;
+      --muted: #9aa0aa;
+      --accent: #7ee787;
+      --danger: #ff6b6b;
+      --warn: #ffd166;
+      --code: #0b0b0f;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: "Fira Code", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      padding: 16px 24px;
+      background: linear-gradient(120deg, #1c1c25, #12121a);
+      border-bottom: 1px solid #252532;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    header h1 {
+      margin: 0;
+      font-size: 20px;
+    }
+
+    header span {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    main {
+      display: grid;
+      grid-template-columns: 1.1fr 1fr;
+      gap: 16px;
+      padding: 16px 24px 8px;
+      flex: 1;
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid #222233;
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      min-height: 200px;
+    }
+
+    .card h2 {
+      margin: 0;
+      padding: 12px 16px;
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      background: var(--panel-2);
+      border-bottom: 1px solid #26263a;
+    }
+
+    textarea {
+      flex: 1;
+      padding: 16px;
+      background: var(--code);
+      color: #d7d7dd;
+      border: none;
+      outline: none;
+      resize: none;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    pre {
+      margin: 0;
+      padding: 16px;
+      background: var(--code);
+      color: #9cdcfe;
+      flex: 1;
+      overflow: auto;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    #terminal {
+      background: #050507;
+      border-top: 1px solid #232336;
+      padding: 16px 24px;
+      font-size: 12px;
+      min-height: 120px;
+      color: var(--danger);
+      overflow: auto;
+    }
+
+    .status {
+      padding: 6px 10px;
+      border-radius: 999px;
+      background: #111117;
+      border: 1px solid #26263a;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .status.ok { color: var(--accent); border-color: rgba(126, 231, 135, 0.3); }
+    .status.warn { color: var(--warn); border-color: rgba(255, 209, 102, 0.3); }
+    .status.err { color: var(--danger); border-color: rgba(255, 107, 107, 0.3); }
+
+    .plan {
+      grid-column: 1 / -1;
+      padding: 16px 24px 32px;
+    }
+
+    .plan h3 {
+      margin-top: 0;
+    }
+
+    .plan section {
+      background: var(--panel);
+      border: 1px solid #222233;
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin-bottom: 16px;
+    }
+
+    .plan ul {
+      margin: 8px 0 0 20px;
+      padding: 0;
+      color: var(--muted);
+    }
+
+    .plan code {
+      color: #ffb86c;
+    }
+
+    @media (max-width: 980px) {
+      main { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Zinc V1 Web Compiler</h1>
+      <span>Rules-first compiler preview · Zig output on the right</span>
+    </div>
+    <div id="buildStatus" class="status">Idle</div>
+  </header>
+
+  <main>
+    <div class="card">
+      <h2>Zinc Source</h2>
+      <textarea id="zincInput" spellcheck="false">import [std.zn];
+import [core/io.zn] as io;
+
+@[using]
+struct Logger {
+  fn deinit(self) {
+    // cleanup
+  }
+}
+
+fn main() {
+  safe mut player := global.new(Player);
+  let view &= player;
+
+  let temp := local.new(Temp);
+
+  for (i < 10) {
+    io.print("tick", .{});
+  }
+
+  return player;
+}</textarea>
+    </div>
+    <div class="card">
+      <h2>Generated Zig</h2>
+      <pre id="zigOutput"></pre>
+    </div>
+  </main>
+
+  <div id="terminal"></div>
+
+  <div class="plan">
+    <section>
+      <h3>Zinc V1 plan (straight talk)</h3>
+      <p>
+        Zinc is a fast-and-safe system language that transpiles to Zig. The core idea is simple: if it lives on a heap,
+        it moves as a pointer and the analyzer decides who owns it. That keeps the performance of Zig without making
+        me type free() all day. The compiler is browser-first so we can iterate fast.
+      </p>
+      <ul>
+        <li><strong>Stage 1:</strong> Lexer → parser → analyzer → Zig emitter in one page for quick iteration.</li>
+        <li><strong>Stage 2:</strong> Escape analysis + RAID defers so local/fix never escape the scope.</li>
+        <li><strong>Stage 3:</strong> Expand grammar and grow the standard library wrappers around <code>zincstd.zig</code>.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h3>Memory classes (zincstd.zig)</h3>
+      <ul>
+        <li><strong>global</strong>: general heap. <code>global.new(T)</code>, <code>global.allocator()</code>, <code>global.free(ptr)</code>.</li>
+        <li><strong>local</strong>: task heap. <code>local.new(T)</code>, <code>local.toglobal(ptr)</code>, <code>local.allocator()</code>.</li>
+        <li><strong>fix</strong>: fixed arena. <code>fix.init(limit)</code>, <code>fix.new(T)</code>, <code>fix.toglobal(ptr)</code>, <code>fix.allocator()</code>.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h3>The 7 rules (compiler laws)</h3>
+      <ul>
+        <li><strong>No direct copy:</strong> <code>x = y</code> is blocked. Use move or borrow.</li>
+        <li><strong>Move:</strong> <code>x := y</code> transfers ownership; the old owner is dead.</li>
+        <li><strong>Borrow:</strong> <code>x &= y</code> copies the pointer; if owner dies, borrowers are poisoned.</li>
+        <li><strong>Function arg rule:</strong> heap args are always passed as pointers.</li>
+        <li><strong>Free rule:</strong> <code>free</code> only works on <code>safe</code>/<code>safe mut</code> values.</li>
+        <li><strong>Return rule:</strong> only stack values or global heap pointers can return.</li>
+        <li><strong>RAID:</strong> local is function-scoped cleanup, fix is block-scoped cleanup.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h3>Syntax + Zig bridge</h3>
+      <ul>
+        <li><strong>import:</strong> <code>import x.zn</code> → <code>const x = @import("x.zig");</code></li>
+        <li><strong>import namespace:</strong> <code>import [x.zn]</code> → <code>const x = @import(...); usingnamespace x;</code></li>
+        <li><strong>aliasing:</strong> <code>import lib/z.zn as libz</code></li>
+        <li><strong>builtins:</strong> <code>@</code> gives Zig builtins (<code>@sizeOf</code>, <code>@import</code>)</li>
+        <li><strong>keywords:</strong> <code>@@</code> is the escape hatch for Zig-only keywords (<code>@@addrspace</code> etc).</li>
+        <li><strong>using:</strong> <code>@[using]</code> marks structs for <code>using {}</code> cleanup.</li>
+      </ul>
+    </section>
+  </div>
+
+  <script>
+    const zincInput = document.getElementById("zincInput");
+    const zigOutput = document.getElementById("zigOutput");
+    const terminal = document.getElementById("terminal");
+    const buildStatus = document.getElementById("buildStatus");
+
+    const KEYWORDS = new Set([
+      "import", "as", "fn", "return", "for", "while", "let", "mut", "safe", "free", "using",
+      "global", "local", "fix", "move", "borrow",
+    ]);
+
+    class Lexer {
+      constructor(source) {
+        this.source = source;
+        this.tokens = [];
+        this.pos = 0;
+      }
+
+      isAlpha(ch) { return /[A-Za-z_]/.test(ch); }
+      isNumeric(ch) { return /[0-9]/.test(ch); }
+
+      lex() {
+        const s = this.source;
+        while (this.pos < s.length) {
+          const ch = s[this.pos];
+          if (/\s/.test(ch)) { this.pos++; continue; }
+          if (ch === "/" && s[this.pos + 1] === "/") {
+            while (this.pos < s.length && s[this.pos] !== "\n") this.pos++;
+            continue;
+          }
+          if (ch === "/" && s[this.pos + 1] === "*") {
+            this.pos += 2;
+            while (this.pos < s.length && !(s[this.pos] === "*" && s[this.pos + 1] === "/")) this.pos++;
+            this.pos += 2;
+            continue;
+          }
+          if (ch === "\"" || ch === "'") {
+            const quote = ch;
+            let value = ch;
+            this.pos++;
+            while (this.pos < s.length && s[this.pos] !== quote) {
+              value += s[this.pos++];
+            }
+            value += quote;
+            this.pos++;
+            this.tokens.push({ type: "string", value });
+            continue;
+          }
+          if (this.isAlpha(ch)) {
+            let value = "";
+            while (this.pos < s.length && /[A-Za-z0-9_]/.test(s[this.pos])) value += s[this.pos++];
+            this.tokens.push({ type: KEYWORDS.has(value) ? "keyword" : "ident", value });
+            continue;
+          }
+          if (this.isNumeric(ch)) {
+            let value = "";
+            while (this.pos < s.length && /[0-9]/.test(s[this.pos])) value += s[this.pos++];
+            this.tokens.push({ type: "number", value });
+            continue;
+          }
+          const two = s.slice(this.pos, this.pos + 2);
+          if ([":=", "&=", "==", "!="].includes(two)) {
+            this.tokens.push({ type: "op", value: two });
+            this.pos += 2;
+            continue;
+          }
+          if ("(){}[];,.".includes(ch)) {
+            this.tokens.push({ type: "punc", value: ch });
+            this.pos++;
+            continue;
+          }
+          this.tokens.push({ type: "op", value: ch });
+          this.pos++;
+        }
+        return this.tokens;
+      }
+    }
+
+    class ScopeManager {
+      constructor() {
+        this.scopes = [new Map()];
+        this.errors = [];
+      }
+
+      push() { this.scopes.push(new Map()); }
+      pop() { this.scopes.pop(); }
+
+      define(name, meta) { this.scopes[this.scopes.length - 1].set(name, meta); }
+
+      lookup(name) {
+        for (let i = this.scopes.length - 1; i >= 0; i--) {
+          const meta = this.scopes[i].get(name);
+          if (meta) return meta;
+        }
+        return null;
+      }
+
+      poisonBorrowers(owner) {
+        for (const scope of this.scopes) {
+          for (const [name, meta] of scope.entries()) {
+            if (meta.borrowedFrom === owner) {
+              meta.alive = false;
+              meta.poisoned = true;
+            }
+          }
+        }
+      }
+    }
+
+    class Parser {
+      constructor(tokens) {
+        this.tokens = tokens;
+        this.pos = 0;
+        this.scope = new ScopeManager();
+        this.output = [
+          'const zincstd = @import("zincstd.zig");',
+          'usingnamespace zincstd;',
+          "",
+        ];
+      }
+
+      current() { return this.tokens[this.pos]; }
+      next() { return this.tokens[this.pos++]; }
+
+      match(value) {
+        if (this.current() && this.current().value === value) { this.pos++; return true; }
+        return false;
+      }
+
+      parse() {
+        while (this.pos < this.tokens.length) {
+          const tok = this.current();
+          if (!tok) break;
+          if (tok.value === "import") {
+            this.parseImport();
+          } else if (tok.value === "fn") {
+            this.parseFunction();
+          } else {
+            this.pos++;
+          }
+        }
+        return {
+          code: this.output.join("\n"),
+          errors: this.scope.errors,
+        };
+      }
+
+      parseImport() {
+        this.next();
+        let usingNamespace = false;
+        if (this.match("[")) usingNamespace = true;
+        const path = this.next();
+        const pathValue = path.value.replace(/\"/g, "");
+        if (usingNamespace) this.match("]");
+        let alias = pathValue.split("/").pop().split(".")[0];
+        if (this.current() && this.current().value === "as") {
+          this.next();
+          alias = this.next().value;
+        }
+        this.match(";");
+        const zigPath = pathValue.replace(/\.zn$/, ".zig");
+        this.output.push(`const ${alias} = @import("${zigPath}");`);
+        if (usingNamespace) this.output.push(`usingnamespace ${alias};`);
+      }
+
+      parseFunction() {
+        this.next();
+        const name = this.next().value;
+        const args = this.parseParenContent();
+        this.output.push(`fn ${name}(${args}) void {`);
+        this.scope.push();
+        this.parseBlock(true);
+        this.scope.pop();
+        this.output.push("}");
+      }
+
+      parseParenContent() {
+        let depth = 0;
+        let text = "";
+        while (this.pos < this.tokens.length) {
+          const tok = this.next();
+          if (tok.value === "(") { depth++; if (depth > 1) text += tok.value; continue; }
+          if (tok.value === ")") { depth--; if (depth === 0) break; text += tok.value; continue; }
+          text += tok.value + (tok.type === "ident" ? " " : "");
+        }
+        return text.trim();
+      }
+
+      parseBlock(isFunction) {
+        this.match("{");
+        while (this.pos < this.tokens.length && this.current().value !== "}") {
+          const tok = this.current();
+          if (tok.value === "let" || tok.value === "safe") {
+            this.parseDeclaration(isFunction);
+            continue;
+          }
+          if (tok.value === "free") {
+            this.parseFree();
+            continue;
+          }
+          if (tok.value === "return") {
+            this.parseReturn();
+            continue;
+          }
+          if (tok.value === "for" || tok.value === "while") {
+            this.parseLoop();
+            continue;
+          }
+          this.output.push(`  ${this.collectStatement()}`);
+        }
+        this.match("}");
+      }
+
+      parseDeclaration(isFunction) {
+        const origin = this.next().value;
+        const isSafe = origin === "safe";
+        const isMut = this.current().value === "mut" ? (this.next(), true) : false;
+        const name = this.next().value;
+        const op = this.next().value;
+        if (op === "=") {
+          this.scope.errors.push(`Law 1: Direct copy not allowed for ${name}. Use := or &=.`);
+        }
+        const rhs = this.collectUntil(";");
+        const heapClass = this.detectHeapClass(rhs);
+        if (op === ":=" && this.isIdentifier(rhs)) {
+          const source = this.scope.lookup(rhs);
+          if (source) {
+            source.alive = false;
+            this.scope.poisonBorrowers(rhs);
+          }
+        }
+        if (op === "&=" && this.isIdentifier(rhs)) {
+          const owner = this.scope.lookup(rhs);
+          if (owner) {
+            this.scope.define(name, {
+              ...owner,
+              borrowedFrom: rhs,
+              isBorrow: true,
+              alive: true,
+              isSafe,
+            });
+          }
+        }
+        this.scope.define(name, {
+          isMut,
+          isSafe,
+          heapClass,
+          alive: true,
+          borrowedFrom: null,
+        });
+        this.output.push(`  ${isMut ? "var" : "const"} ${name} = ${rhs};`);
+        if (heapClass === "local" && isFunction) this.output.push(`  defer local.free(${name});`);
+        if (heapClass === "fix" && !isFunction) this.output.push(`  defer fix.reset();`);
+      }
+
+      parseFree() {
+        this.next();
+        const name = this.next().value;
+        this.match(";");
+        const meta = this.scope.lookup(name);
+        if (!meta || !meta.isSafe) {
+          this.scope.errors.push(`Law 5: free only allowed on safe values (${name}).`);
+        }
+        const cls = meta?.heapClass ?? "global";
+        this.output.push(`  ${cls}.free(${name});`);
+      }
+
+      parseReturn() {
+        this.next();
+        const name = this.next().value;
+        this.match(";");
+        const meta = this.scope.lookup(name);
+        if (meta && (meta.heapClass === "local" || meta.heapClass === "fix")) {
+          this.scope.errors.push(`Law 6: cannot return ${name} from ${meta.heapClass} memory.`);
+        }
+        this.output.push(`  return ${name};`);
+      }
+
+      parseLoop() {
+        const kind = this.next().value;
+        const condition = this.parseParenContent();
+        const loop = kind === "for" ? `while (${condition}) {` : `while (${condition}) {`;
+        this.output.push(`  ${loop}`);
+        this.parseBlock(false);
+        this.output.push("  }");
+      }
+
+      collectUntil(terminator) {
+        let text = "";
+        while (this.pos < this.tokens.length && this.current().value !== terminator) {
+          text += this.next().value;
+          if (this.current() && this.current().type === "ident") text += " ";
+        }
+        this.match(terminator);
+        return text.trim();
+      }
+
+      collectStatement() {
+        let text = "";
+        while (this.pos < this.tokens.length && this.current().value !== ";") {
+          const tok = this.next();
+          if (tok.type === "ident") {
+            const meta = this.scope.lookup(tok.value);
+            if (meta && !meta.alive) {
+              this.scope.errors.push(`Use-after-move: ${tok.value} is dead.`);
+            }
+          }
+          text += tok.value;
+          if (tok.type === "ident") text += " ";
+        }
+        this.match(";");
+        return text + ";";
+      }
+
+      detectHeapClass(text) {
+        if (text.startsWith("global.")) return "global";
+        if (text.startsWith("local.")) return "local";
+        if (text.startsWith("fix.")) return "fix";
+        return null;
+      }
+
+      isIdentifier(text) {
+        return /^[A-Za-z_][A-Za-z0-9_]*$/.test(text);
+      }
+    }
+
+    function compile() {
+      const lexer = new Lexer(zincInput.value);
+      const tokens = lexer.lex();
+      const parser = new Parser(tokens);
+      const { code, errors } = parser.parse();
+      zigOutput.textContent = code;
+
+      if (errors.length) {
+        terminal.innerHTML = errors.map((err) => `• ${err}`).join("<br>");
+        buildStatus.textContent = "Errors";
+        buildStatus.className = "status err";
+      } else {
+        terminal.innerHTML = "<span style=\"color: var(--accent);\">✔ Build clean. No rule breaks.</span>";
+        buildStatus.textContent = "OK";
+        buildStatus.className = "status ok";
+      }
+    }
+
+    zincInput.addEventListener("input", compile);
+    compile();
+  </script>
+</body>
+</html>
